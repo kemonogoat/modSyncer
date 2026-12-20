@@ -1,30 +1,14 @@
 modLoader="javafml"
-loaderVersion="[4,)"
+loaderVersion="[1,)"
 license="MIT"
 
 [[mods]]
 modId="modsyncer"
-version="1.0.0"
+version="2.0.0"
 displayName="modSyncer"
 authors="Ender, Claude"
 displayTest="IGNORE_ALL_VERSION"
-description='''Al entrar a un servidor que también tiene modSyncer, descarga los mods y resourcepacks que el servidor pide y que te faltan (o están en otra versión).
-Los resourcepacks se aplican sin reiniciar; si llegan mods nuevos, ofrece reiniciar Minecraft y vuelve a entrar solo.
-En el servidor sirve los archivos por el mismo puerto del juego (funciona con playit, ZeroTier, Tailscale o puertos abiertos).'''
-
-[[dependencies.modsyncer]]
-modId="neoforge"
-type="required"
-versionRange="[21.1.0,)"
-ordering="NONE"
-side="BOTH"
-
-[[dependencies.modsyncer]]
-modId="minecraft"
-type="required"
-versionRange="[1.21.1]"
-ordering="NONE"
-side="BOTH"
+description='''Descarga los mods y resourcepacks que pide un servidor con modSyncer: los obligatorios siempre, los opcionales (minimapas, shaders, cosméticos) si quieres. En el servidor los sirve por el mismo puerto del juego. Un solo jar para Forge, NeoForge, Fabric y Quilt.'''
 
 [[mixins]]
 config="modsyncer.mixins.json"

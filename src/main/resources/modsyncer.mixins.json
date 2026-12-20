@@ -1,9 +1,9 @@
 {
-  "required": true,
+  "required": false,
   "minVersion": "0.8",
   "package": "com.modsyncer.mixin",
-  "compatibilityLevel": "JAVA_21",
-  "mixins": ["ServerConnectionListenerMixin"],
+  "plugin": "com.modsyncer.mixin.Plugin",
+  "compatibilityLevel": "JAVA_8",
   "client": ["ConnectScreenMixin"],
-  "injectors": { "defaultRequire": 1 }
+  "injectors": { "defaultRequire": 0 }
 }

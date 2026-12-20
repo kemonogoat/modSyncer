@@ -3,11 +3,22 @@ plugins {
     id 'net.neoforged.moddev' version '2.0.115'
 }
 
-version = '1.0.0'
+// Un solo jar para Forge 1.7.10-1.20.x, NeoForge, Fabric y Quilt. Se compila contra NeoForge 1.21.1
+// (solo la pantalla opcional de 1.21.x usa clases de Minecraft) y en bytecode Java 8.
+version = '2.0.0'
 group = 'com.modsyncer'
-base { archivesName = 'modsyncer-1.21.1' }
+base { archivesName = 'modsyncer' }
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+sourceSets {
+    // anotaciones de Forge antiguo y la interfaz de Fabric: solo para compilar, no van en el jar
+    stubs
+}
+
+dependencies {
+    compileOnly sourceSets.stubs.output
+}
 
 neoForge {
     version = '21.1.232'
@@ -19,4 +30,11 @@ neoForge {
     }
 }
 
-tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.compilerArgs += ['-Xlint:-options']
+}
+tasks.named('compileJava') { options.release = 8 }
+tasks.named('compileStubsJava') { options.release = 8 }
+// las dependencias de NeoForge piden JVM 21 para resolverse; el bytecode propio sigue siendo Java 8
+configurations.matching { it.name in ["compileClasspath", "runtimeClasspath"] }.configureEach { attributes { attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, 21) } }

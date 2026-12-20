@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "modsyncer",
+  "version": "2.0.0",
+  "name": "modSyncer",
+  "description": "Descarga los mods y resourcepacks que pide un servidor con modSyncer: los obligatorios siempre, los opcionales (minimapas, shaders, cosméticos) si quieres. En el servidor los sirve por el mismo puerto del juego. Un solo jar para Forge, NeoForge, Fabric y Quilt.",
+  "authors": ["Ender", "Claude"],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": { "main": ["com.modsyncer.fabric.FabricEntry"] },
+  "depends": { "fabricloader": ">=0.4.0" }
+}

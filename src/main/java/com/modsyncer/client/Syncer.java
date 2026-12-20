@@ -2,34 +2,30 @@ package com.modsyncer.client;
 
 import com.modsyncer.Entry;
 import com.modsyncer.ModSyncer;
-import net.neoforged.fml.ModList;
-import net.neoforged.fml.loading.FMLPaths;
-import net.neoforged.neoforgespi.language.IModFileInfo;
 
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
 import java.net.Socket;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
+import java.net.URL;
+import java.nio.charset.Charset;
 import java.nio.file.Files;
-import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.stream.Stream;
 
-/** Habla con el servidor (misma IP y puerto del juego) y deja los archivos en mods/ y resourcepacks/. */
+/** Habla con el servidor (misma IP y puerto del juego) y deja los archivos en mods/ y resourcepacks/. Java 8. */
 public final class Syncer {
+    private static final Charset UTF8 = Charset.forName("UTF-8");
+
     public static final class NotSupported extends IOException {
         NotSupported() {
             super("el servidor no tiene modSyncer");
@@ -41,27 +37,33 @@ public final class Syncer {
     }
 
     /** Lo que falta: obligatorios (se bajan sí o sí) y opcionales (el jugador elige). */
-    public record Plan(List<Entry> required, List<Entry> optional) {
+    public static final class Plan {
+        public final List<Entry> required = new ArrayList<>(), optional = new ArrayList<>();
     }
 
-    public record Result(List<String> mods, List<String> packs, List<String> leftovers) {
+    public static final class Result {
+        public final List<String> mods = new ArrayList<>(), packs = new ArrayList<>(), leftovers = new ArrayList<>();
     }
 
-    private static final HttpClient HTTP = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).connectTimeout(Duration.ofSeconds(10)).build();
+    private Syncer() {
+    }
 
-    private static Socket open(InetSocketAddress a, String req) throws IOException {
+    private static Socket open(InetSocketAddress a, String req, int timeout) throws IOException {
         Socket s = new Socket();
-        s.connect(a, 5000);
-        s.setSoTimeout(15000);
+        s.connect(a, timeout);
+        s.setSoTimeout(Math.max(timeout * 3, 15000));
         OutputStream o = s.getOutputStream();
-        o.write((ModSyncer.MAGIC + req + "\n").getBytes(StandardCharsets.UTF_8));
+        o.write((ModSyncer.MAGIC + req + "\n").getBytes(UTF8));
         o.flush();
         return s;
     }
 
-    public static List<Entry> list(InetSocketAddress a) throws IOException {
-        try (Socket s = open(a, "LIST")) {
-            BufferedReader r = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
+    public static List<Entry> list(InetSocketAddress a, int timeout) throws IOException {
+        Socket s = null;
+        try {
+            s = open(a, "LIST", timeout);
+            s.setSoTimeout(timeout * 2);
+            BufferedReader r = new BufferedReader(new InputStreamReader(s.getInputStream(), UTF8));
             String first = r.readLine();
             if (!"MSYN1".equals(first)) throw new NotSupported();
             List<Entry> out = new ArrayList<>();
@@ -74,121 +76,123 @@ public final class Syncer {
         } catch (java.net.SocketTimeoutException | java.net.SocketException e) {
             // un servidor sin modSyncer no contesta a nuestra petición (o corta)
             throw new NotSupported();
+        } finally {
+            if (s != null) s.close();
         }
     }
 
-    private static Set<String> hashes(Path dir, String ext) throws IOException {
+    private static Set<String> hashes(File dir, String ext) {
         Set<String> out = new HashSet<>();
-        if (!Files.isDirectory(dir)) return out;
-        try (Stream<Path> st = Files.list(dir)) {
-            for (Path p : (Iterable<Path>) st::iterator) {
-                if (p.getFileName().toString().endsWith(ext) && Files.isRegularFile(p)) {
-                    try {
-                        out.add(ModSyncer.sha1(p));
-                    } catch (IOException ignored) {
-                    }
+        File[] fs = dir.listFiles();
+        if (fs == null) return out;
+        for (File p : fs) {
+            if (p.getName().endsWith(ext) && p.isFile()) {
+                try {
+                    out.add(ModSyncer.sha1(p));
+                } catch (IOException ignored) {
                 }
             }
         }
         return out;
     }
 
-    public static Plan plan(List<Entry> list) throws IOException {
-        Set<String> haveMods = hashes(FMLPaths.MODSDIR.get(), ".jar");
-        Set<String> havePacks = hashes(FMLPaths.GAMEDIR.get().resolve("resourcepacks"), ".zip");
-        List<Entry> req = new ArrayList<>(), opt = new ArrayList<>();
+    public static Plan plan(File game, List<Entry> list) {
+        Set<String> haveMods = hashes(new File(game, "mods"), ".jar");
+        Set<String> havePacks = hashes(new File(game, "resourcepacks"), ".zip");
+        Plan p = new Plan();
         for (Entry e : list) {
-            boolean have = e.kind().equals("mod") ? haveMods.contains(e.sha1()) : havePacks.contains(e.sha1());
+            boolean have = e.kind.equals("mod") ? haveMods.contains(e.sha1) : havePacks.contains(e.sha1);
             if (have) continue;
-            if (e.required() && e.kind().equals("mod")) req.add(e);
-            else opt.add(e);
+            if (e.required && e.kind.equals("mod")) p.required.add(e);
+            else p.optional.add(e);
         }
-        return new Plan(req, opt);
+        return p;
     }
 
-    private static void fetch(InetSocketAddress a, Entry e, Path dest, Progress p) throws IOException {
-        Path tmp = dest.resolveSibling(dest.getFileName() + ".part");
-        boolean ok = false;
-        // primero de la fuente original (Modrinth / CurseForge): no gasta la conexión del servidor
-        if (e.url().startsWith("https://")) {
-            try {
-                HttpResponse<InputStream> r = HTTP.send(HttpRequest.newBuilder(URI.create(e.url())).header("User-Agent", "modSyncer/1.0").GET().build(), HttpResponse.BodyHandlers.ofInputStream());
-                if (r.statusCode() == 200) {
-                    copy(r.body(), tmp, e, p);
-                    ok = e.sha1().equalsIgnoreCase(ModSyncer.sha1(tmp));
-                }
-            } catch (Exception ex) {
-                ModSyncer.LOG.info("No pude bajar {} de su web, lo pido al servidor", e.name());
-            }
-        }
-        if (!ok) {
-            try (Socket s = open(a, "GET " + e.kind() + " " + e.name()); InputStream in = s.getInputStream()) {
-                copy(in, tmp, e, p);
-            }
-            if (!e.sha1().equalsIgnoreCase(ModSyncer.sha1(tmp))) {
-                Files.deleteIfExists(tmp);
-                throw new IOException("descarga corrupta: " + e.name());
-            }
-        }
-        Files.move(tmp, dest, StandardCopyOption.REPLACE_EXISTING);
-    }
-
-    private static void copy(InputStream in, Path tmp, Entry e, Progress p) throws IOException {
-        try (in; OutputStream out = Files.newOutputStream(tmp)) {
+    private static void copy(InputStream in, File tmp, Entry e, Progress p) throws IOException {
+        try (InputStream i = in; OutputStream out = new FileOutputStream(tmp)) {
             byte[] buf = new byte[1 << 16];
             long done = 0;
             int n;
-            while ((n = in.read(buf)) > 0) {
+            while ((n = i.read(buf)) > 0) {
                 out.write(buf, 0, n);
                 done += n;
-                p.update(e.name(), done, e.size());
+                p.update(e.name, done, e.size);
             }
         }
     }
 
-    /** Baja lo elegido. Devuelve los mods y packs nuevos y los archivos viejos que no se pudieron borrar. */
-    public static Result sync(InetSocketAddress a, List<Entry> todo, Progress p) throws IOException {
-        Path mods = FMLPaths.MODSDIR.get();
-        Path packs = FMLPaths.GAMEDIR.get().resolve("resourcepacks");
-        Files.createDirectories(mods);
-        Files.createDirectories(packs);
-        List<String> newMods = new ArrayList<>(), newPacks = new ArrayList<>(), left = new ArrayList<>();
-        for (Entry e : todo) {
-            if (e.kind().equals("mod")) {
-                Path old = null;
-                if (!e.modid().isEmpty()) {
-                    IModFileInfo fi = ModList.get().getModFileById(e.modid());
-                    if (fi != null) old = fi.getFile().getFilePath();
+    private static void fetch(InetSocketAddress a, Entry e, File dest, Progress p) throws IOException {
+        File tmp = new File(dest.getPath() + ".part");
+        boolean ok = false;
+        // primero de la fuente original (Modrinth / CurseForge): no gasta la conexión del servidor
+        if (e.url.startsWith("https://")) {
+            try {
+                HttpURLConnection c = (HttpURLConnection) new URL(e.url).openConnection();
+                c.setRequestProperty("User-Agent", "modSyncer/" + ModSyncer.VERSION);
+                c.setConnectTimeout(10000);
+                c.setReadTimeout(30000);
+                c.setInstanceFollowRedirects(true);
+                if (c.getResponseCode() == 200) {
+                    copy(c.getInputStream(), tmp, e, p);
+                    ok = e.sha1.equalsIgnoreCase(ModSyncer.sha1(tmp));
                 }
-                Path dest = mods.resolve(e.name());
-                if (old != null && old.equals(dest)) dest = mods.resolve(e.name().replace(".jar", "") + "-new.jar");
-                fetch(a, e, dest, p);
-                newMods.add(e.name());
-                if (old != null && Files.exists(old)) {
-                    try {
-                        Files.delete(old);
-                    } catch (IOException ex) {
-                        left.add(old.getFileName().toString());
-                    }
-                }
-            } else if (e.kind().equals("resourcepack")) {
-                fetch(a, e, packs.resolve(e.name()), p);
-                newPacks.add(e.name());
+            } catch (Exception ex) {
+                ModSyncer.log("no pude bajar " + e.name + " de su web, lo pido al servidor");
             }
         }
-        return new Result(newMods, newPacks, left);
+        if (!ok) {
+            Socket s = open(a, "GET " + e.kind + " " + e.name, 5000);
+            try {
+                copy(s.getInputStream(), tmp, e, p);
+            } finally {
+                s.close();
+            }
+            if (!e.sha1.equalsIgnoreCase(ModSyncer.sha1(tmp))) {
+                tmp.delete();
+                throw new IOException("descarga corrupta: " + e.name);
+            }
+        }
+        Files.move(tmp.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    /** Baja lo elegido. Las versiones viejas del mismo mod se borran (o se borran al cerrar el juego, en Windows). */
+    public static Result sync(File game, InetSocketAddress a, List<Entry> todo, Progress p) throws IOException {
+        File mods = new File(game, "mods"), packs = new File(game, "resourcepacks");
+        mods.mkdirs();
+        packs.mkdirs();
+        Result res = new Result();
+        for (Entry e : todo) {
+            if (e.kind.equals("mod")) {
+                List<File> old = e.modid.isEmpty() ? new ArrayList<File>() : ModIds.jarsWith(mods, e.modid);
+                File dest = new File(mods, e.name);
+                if (old.contains(dest) || dest.exists()) dest = new File(mods, e.name.replace(".jar", "") + "-" + e.sha1.substring(0, 6) + ".jar");
+                fetch(a, e, dest, p);
+                res.mods.add(e.name);
+                for (File f : old) {
+                    if (f.equals(dest)) continue;
+                    if (!f.delete()) res.leftovers.add(f.getAbsolutePath());
+                }
+            } else if (e.kind.equals("resourcepack")) {
+                fetch(a, e, new File(packs, e.name), p);
+                res.packs.add(e.name);
+            }
+        }
+        return res;
     }
 
     // ── opcionales que el jugador ya rechazó, por servidor ──
 
-    private static Path skipFile() {
-        return FMLPaths.CONFIGDIR.get().resolve("modsyncer-skip.txt");
+    private static File skipFile(File game) {
+        File c = new File(game, "config");
+        c.mkdirs();
+        return new File(c, "modsyncer-skip.txt");
     }
 
-    public static Set<String> skipped(String server) {
+    public static Set<String> skipped(File game, String server) {
         Set<String> out = new HashSet<>();
         try {
-            for (String l : Files.readAllLines(skipFile())) {
+            for (String l : Files.readAllLines(skipFile(game).toPath(), UTF8)) {
                 int t = l.indexOf('\t');
                 if (t > 0 && l.substring(0, t).equals(server)) out.add(l.substring(t + 1));
             }
@@ -197,16 +201,24 @@ public final class Syncer {
         return out;
     }
 
-    public static void saveSkipped(String server, Set<String> names) {
+    public static void saveSkipped(File game, String server, Set<String> names) {
         List<String> keep = new ArrayList<>();
         try {
-            for (String l : Files.readAllLines(skipFile())) if (!l.startsWith(server + "\t")) keep.add(l);
+            for (String l : Files.readAllLines(skipFile(game).toPath(), UTF8)) if (!l.startsWith(server + "\t")) keep.add(l);
         } catch (IOException ignored) {
         }
         for (String n : names) keep.add(server + "\t" + n);
         try {
-            Files.write(skipFile(), keep);
+            Files.write(skipFile(game).toPath(), keep, UTF8);
         } catch (IOException ignored) {
         }
+    }
+
+    /** ¿Hay algo que preguntar? Obligatorios que faltan u opcionales aún sin decidir. */
+    public static boolean needsAction(File game, String server, Plan p) {
+        if (!p.required.isEmpty()) return true;
+        Set<String> skip = skipped(game, server);
+        for (Entry e : p.optional) if (!skip.contains(e.name)) return true;
+        return false;
     }
 }

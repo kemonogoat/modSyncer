@@ -4,7 +4,22 @@ package com.modsyncer;
  * Un archivo para los clientes: kind = mod | resourcepack. required = false para mods de cliente opcionales
  * (minimapas, shaders, cosméticos) y resourcepacks: el jugador elige si los baja.
  */
-public record Entry(String kind, String sha1, long size, String name, String modid, String path, String url, boolean required) {
+public final class Entry {
+    public final String kind, sha1, name, modid, path, url;
+    public final long size;
+    public final boolean required;
+
+    public Entry(String kind, String sha1, long size, String name, String modid, String path, String url, boolean required) {
+        this.kind = kind;
+        this.sha1 = sha1;
+        this.size = size;
+        this.name = name;
+        this.modid = modid;
+        this.path = path;
+        this.url = url;
+        this.required = required;
+    }
+
     /** Lo que viaja al cliente (sin la ruta del servidor). */
     public String wire() {
         return kind + "\t" + sha1 + "\t" + size + "\t" + name + "\t" + modid + "\t" + url + "\t" + (required ? "1" : "0");
@@ -33,5 +48,15 @@ public record Entry(String kind, String sha1, long size, String name, String mod
         } catch (NumberFormatException e) {
             return null;
         }
+    }
+
+    @Override
+    public boolean equals(Object o) {
+        return o instanceof Entry && ((Entry) o).kind.equals(kind) && ((Entry) o).name.equals(name);
+    }
+
+    @Override
+    public int hashCode() {
+        return kind.hashCode() * 31 + name.hashCode();
     }
 }
